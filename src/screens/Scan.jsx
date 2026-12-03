@@ -31,27 +31,54 @@ export function Camera({ onPhoto, item }) {
   );
 }
 
-/* Sending photo: progress, cancel */
+/* Waiting after the photo: preparing -> sending over Bluetooth -> station checks */
+const ORDER = ['prep', 'send', 'wait'];
+
 export function Scanning({ scan, photoUrl, onCancel }) {
-  const sending = scan.phase === 'send' || scan.phase === 'reconnect';
-  const reconnecting = scan.phase === 'reconnect';
+  const { phase, pct } = scan;
+  const reconnecting = phase === 'reconnect';
+  const at = ORDER.indexOf(reconnecting ? 'send' : phase);     // current step
+  const state = n => (n < at ? 'done' : n === at ? 'active' : 'todo');
+  const headline = {
+    prep: 'Fotoğraf hazırlanıyor',
+    send: `Gönderiliyor · %${pct}`,
+    reconnect: 'Bağlantı koptu, yeniden bağlanılıyor',
+    wait: 'İstasyon barkodu okuyor',
+  }[phase];
+  // overall bar: preparing 0-10 %, sending 10-80 %, checking 80-100 %
+  const overall = phase === 'prep' ? 5 : phase === 'wait' ? 100 : 10 + Math.round(pct * 0.7);
+
+  const steps = [
+    { icon: 'i-camera', title: 'Fotoğraf hazırlanıyor', sub: ['Tamamlandı', 'Küçültülüyor', ''] },
+    { icon: 'i-bt', title: 'İstasyona gönderiliyor',
+      sub: ['Tamamlandı', reconnecting ? 'Yeniden bağlanınca tekrar gönderilecek' : `Bluetooth · %${pct}`, 'Bekliyor'] },
+    { icon: 'i-barcode', title: 'Alerjenler kontrol ediliyor', sub: ['Tamamlandı', 'Barkod okunuyor, ürün aranıyor', 'Bekliyor'] },
+  ];
+  const colors = { done: '#1F7A5C', active: '#E89B45', todo: undefined };
+  const idx = { done: 0, active: 1, todo: 2 };
+
   return (
     <section className="screen" style={{ '--over': '48px' }}>
       <Hero h={250} title="Kontrol ediliyor" onBack={onCancel}>
-        <div className="hero-sub big">
-          {reconnecting ? 'Bağlantı koptu, yeniden bağlanılıyor...'
-            : sending ? `%${scan.pct} · Bluetooth ile gönderiliyor` : 'İstasyon kontrol ediyor'}
+        <div className="hero-sub big" aria-live="polite">{headline}<span className="loading-dots" aria-hidden="true" /></div>
+        <div className="hero-img">
+          <div className={'scan-photo' + (reconnecting ? ' paused' : '')}>
+            <Photo url={photoUrl} size={160} />
+            <i className="scan-line" aria-hidden="true" />
+          </div>
         </div>
-        <div className="hero-img"><Photo url={photoUrl} size={160} /></div>
       </Hero>
       <div className="sheet has-img gap-top">
-        <div className="bar"><div style={{ width: scan.pct + '%' }} /></div>
-        <Row color="#1F7A5C" icon="i-ok" title="Fotoğraf çekildi" sub="Tamamlandı" />
-        <Row color={sending ? '#E89B45' : '#1F7A5C'} icon="i-bt" title="İstasyona gönderiliyor"
-          sub={reconnecting ? 'Yeniden bağlanınca tekrar gönderilecek'
-            : sending ? `Devam ediyor · %${scan.pct}` : 'Tamamlandı'} />
-        <Row color={sending ? undefined : '#E89B45'} icon="i-barcode" title="Alerjenler kontrol ediliyor"
-          sub={sending ? 'Bekliyor' : 'Devam ediyor'} />
+        <div className="bar" role="progressbar" aria-valuenow={overall} aria-valuemin={0} aria-valuemax={100}>
+          <div style={{ width: overall + '%' }} />
+        </div>
+        {steps.map((st, n) => {
+          const k = state(n);
+          return (
+            <Row key={st.icon} className={'step ' + k} color={colors[k]} icon={k === 'done' ? 'i-ok' : st.icon}
+              title={st.title} sub={st.sub[idx[k]] || 'Bekliyor'} />
+          );
+        })}
         <div className="grow" />
         <Btn soft onClick={onCancel}>İPTAL</Btn>
       </div>

@@ -52,7 +52,7 @@ export default function App() {
   const [draft, setDraft] = useState(null);
   const [conn, setConn] = useState({ connected: false, connecting: false, error: '' });
   const [item, setItem] = useState(false);
-  const [scan, setScan] = useState(null);          // { pct, phase: 'send' | 'wait' }
+  const [scan, setScan] = useState(null);          // { pct, phase: 'prep' | 'send' | 'reconnect' | 'wait' }
   const [result, setResult] = useState(null);
   const [photoUrl, setPhotoUrl] = useState(null);
 
@@ -109,22 +109,28 @@ export default function App() {
 
   async function handlePhoto(file) {
     dbg('photo picked', file.type || '?', Math.round(file.size / 1024) + ' KB');
+    // Open the waiting screen at once, with the photo just taken
+    stopScan();
+    changePhoto(file);
+    const job = { ac: new AbortController(), timer: null };
+    scanJob.current = job;
+    setScan({ pct: 0, phase: 'prep' });
+    go('Scanning', true);
+
     let blob;
     try {
       blob = await shrinkPhoto(file);
       dbg('photo shrunk', Math.round(blob.size / 1024) + ' KB');
     } catch (e) {
       dbg('photo error', e);
+      if (scanJob.current !== job) return;
       changePhoto(null);
       finish({ s: 'photo_error' });
       return;
     }
-    stopScan();
+    if (scanJob.current !== job) return;       // cancelled while preparing
     changePhoto(blob);
-    const job = { ac: new AbortController(), timer: null };
-    scanJob.current = job;
     setScan({ pct: 0, phase: 'send' });
-    go('Scanning', true);
 
     const bytes = new Uint8Array(await blob.arrayBuffer());
     // If the link drops while sending, wait for the automatic reconnect and send again (twice at most).
