@@ -1,0 +1,25 @@
+# Optional: start the SafeBite station automatically when the Pi boots.
+# Install (Pi terminal):
+#   sudo cp ~/pi/safebite.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now safebite
+# Log:   journalctl -u safebite -f
+# Stop:  sudo systemctl stop safebite      Disable: sudo systemctl disable safebite
+# Paths assume user "sena" and the station code in /home/sena/pi.
+[Unit]
+Description=SafeBite allergen station (BLE)
+After=bluetooth.target network-online.target
+Wants=bluetooth.target
+
+[Service]
+User=sena
+WorkingDirectory=/home/sena/pi
+# "+" = run as root, "-" = ignore errors
+ExecStartPre=+-/usr/sbin/rfkill unblock bluetooth
+ExecStartPre=+-/usr/sbin/iw wlan0 set power_save off
+ExecStart=/home/sena/ble/bin/python -u /home/sena/pi/ble.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

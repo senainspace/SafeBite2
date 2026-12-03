@@ -1,0 +1,7 @@
+# Python packages for the SafeBite station (Raspberry Pi).
+# Install into the venv:  ~/ble/bin/pip install -r requirements.txt
+# System packages needed first:  sudo apt install -y libzbar0 python3-venv python3-lgpio
+bless          # BLE GATT server (BlueZ)
+gpiozero       # plate button + LED
+pyzbar         # barcode reading (needs libzbar0)
+pillow         # photo processing
