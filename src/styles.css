@@ -470,3 +470,36 @@ h1, h2 { margin: 0; }
   border: 1px solid var(--line);
   background: #F6FAF8;
 }
+
+/* ---------- Debug log (?debug) ---------- */
+.debug {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 200;
+  font: 11px/1.35 ui-monospace, Menlo, monospace;
+  pointer-events: none;
+}
+.debug button {
+  pointer-events: auto;
+  float: right;
+  padding: 4px 10px;
+  border-radius: 10px;
+  background: #1D2B4F;
+  color: #fff;
+  font: 600 11px Poppins, sans-serif;
+}
+.debug pre {
+  pointer-events: auto;
+  clear: both;
+  margin: 4px 0 0;
+  max-height: 34vh;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 10px;
+  background: rgba(10, 20, 30, .88);
+  color: #B9F5D8;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

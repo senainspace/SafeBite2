@@ -1,4 +1,5 @@
 import { go } from '../lib/router.js';
+import { dbg } from '../lib/debug.js';
 import { Btn, Hero, Photo, Plate, Row } from '../components/ui.jsx';
 
 /* Camera: the system camera opens only from a user tap (label for the file input) */
@@ -15,11 +16,12 @@ export function Camera({ onPhoto, item }) {
         <div className="small">{item ? 'Çekmek için düğmeye dokun' : 'Barkodu yakından çek, çerçeveyi doldursun'}</div>
       </div>
       <div className="shutter-wrap">
-        <label className="shutter" htmlFor="photoInput" aria-label="Çek" />
+        <label className="shutter" htmlFor="photoInput" aria-label="Çek" onClick={() => dbg('shutter tapped')} />
         <input
           id="photoInput" className="vh" type="file" accept="image/*" capture="environment"
           onChange={e => {
             const file = e.target.files && e.target.files[0];
+            dbg('camera input change, file:', file ? 'yes' : 'none');
             e.target.value = '';
             if (file) onPhoto(file);
           }}

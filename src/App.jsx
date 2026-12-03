@@ -12,6 +12,8 @@ import { Connect, Home } from './screens/Station.jsx';
 import { Camera, Scanning } from './screens/Scan.jsx';
 import { Allergic, NoMatch, Unverified } from './screens/Results.jsx';
 import DemoPanel from './components/DemoPanel.jsx';
+import DebugPanel from './components/DebugPanel.jsx';
+import { DEBUG, dbg } from './lib/debug.js';
 
 const SCREENS = ['Main', 'Allergens', 'Spice', 'Connect', 'Home', 'Camera', 'Scanning',
   'Result', 'NoMatch', 'Unverified', 'Profiles'];
@@ -69,12 +71,14 @@ export default function App() {
   const scanJob = useRef(null);                    // { ac, timer }
 
   useEffect(() => { if (screen !== hash) location.replace('#' + screen); }, [screen, hash]);
+  useEffect(() => { dbg('screen', screen, hash !== screen ? `(asked ${hash || '-'})` : ''); }, [screen]);
   useEffect(() => { saveLocal(profiles, deleted, activeId); }, [profiles, deleted, activeId]);
 
   /* ---------- Scan ---------- */
-  function stopScan() {
+  function stopScan(reason) {
     const job = scanJob.current;
     if (!job) return;
+    dbg('scan stopped:', reason || 'done');
     job.ac.abort();
     clearTimeout(job.timer);
     scanJob.current = null;
@@ -85,6 +89,7 @@ export default function App() {
     const fromScanning = screenRef.current === 'Scanning';
     stopScan();
     const r = evaluate(raw, profileRef.current);
+    dbg('result', JSON.stringify(raw), '->', r.screen);
     setResult(r);
     go(r.screen, fromScanning);
   }
@@ -97,10 +102,13 @@ export default function App() {
   }
 
   async function handlePhoto(file) {
+    dbg('photo picked', file.type || '?', Math.round(file.size / 1024) + ' KB');
     let blob;
     try {
       blob = await shrinkPhoto(file);
+      dbg('photo shrunk', Math.round(blob.size / 1024) + ' KB');
     } catch (e) {
+      dbg('photo error', e);
       changePhoto(null);
       finish({ s: 'photo_error' });
       return;
@@ -118,29 +126,32 @@ export default function App() {
         if (scanJob.current === job) setScan(s => (s && s.pct !== pct ? { ...s, pct } : s));
       }, job.ac.signal, profileRef.current.id);
     } catch (e) {
+      dbg('send error', e, job.ac.signal.aborted ? '(cancelled)' : '');
       if (job.ac.signal.aborted || scanJob.current !== job) return;
       finish({ s: 'send_error' });
       return;
     }
-    if (scanJob.current !== job) return;
+    if (scanJob.current !== job) { dbg('photo sent but scan was cancelled'); return; }
+    dbg('photo sent, waiting for result');
     setScan({ pct: 100, phase: 'wait' });
     job.timer = setTimeout(() => { if (scanJob.current === job) finish({ s: 'timeout' }); }, TIMEOUT_MS);
   }
 
   function cancelScan() {
-    stopScan();
+    stopScan('cancel button');
     go('Home', true);
   }
 
   // Leaving the Scanning screen (back button etc.) cancels the scan
   useEffect(() => {
-    if (screen !== 'Scanning' && scanJob.current && hash !== 'Scanning') stopScan();
+    if (screen !== 'Scanning' && scanJob.current && hash !== 'Scanning') stopScan('left screen: ' + screen);
   }, [screen, hash]);
 
   /* ---------- Station events ---------- */
   const handlers = useRef({});
   handlers.current = {
     onState(present) {
+      dbg('plate', present ? '1 (item)' : '0 (empty)', 'on', screenRef.current, document.visibilityState);
       setItem(present);
       // Item placed: open the photo screen. The system camera itself needs one tap
       // (browsers never open it without a user gesture).
@@ -150,6 +161,7 @@ export default function App() {
       }
     },
     onResult(text) {
+      dbg('result from Pi', text, scanJob.current ? '' : '(ignored: no scan waiting)');
       if (!scanJob.current) return;      // nobody is waiting: ignore
       finish(parseResult(text));
     },
@@ -157,7 +169,8 @@ export default function App() {
       applyList(list);
     },
     onDisconnect() {
-      stopScan();
+      dbg('DISCONNECTED');
+      stopScan('disconnected');
       setItem(false);
       // guard() moves station screens to Connect; a result stays visible (safety)
       setConn({ connected: false, connecting: false, error: 'Bağlantı koptu. Tekrar bağlan.' });
@@ -176,6 +189,7 @@ export default function App() {
     try {
       await station.connect();
       setConn({ connected: true, connecting: false, error: '' });
+      dbg('connected, profiles:', station.hasProfiles() ? 'yes' : 'no (old ble.py?)', 'item:', station.item);
       syncProfiles();
       // an item may already be on the plate
       if (screenRef.current === 'Connect') go(station.item ? 'Camera' : 'Home');
@@ -183,7 +197,7 @@ export default function App() {
       let error = 'Bağlanılamadı. İstasyon açık ve yakında mı?';
       if (e && e.name === 'NotFoundError') error = "İstasyon seçilmedi. Bağlan'a dokunup SafeBite'ı seç.";
       else if (e && e.message === 'NO_BLUETOOTH') error = "Bu tarayıcıda Bluetooth yok. iPhone'da uygulamayı Bluefy ile aç.";
-      console.warn('Connect failed:', e);
+      dbg('connect failed', e);
       setConn({ connected: false, connecting: false, error });
     }
   }
@@ -225,7 +239,7 @@ export default function App() {
       if (!list) list = await station.listProfiles();
       applyList(list, dirty.map(p => p.id));
     } catch (e) {
-      console.warn('Profile sync failed (will retry on next connect):', e);
+      dbg('profile sync failed', e);
     }
   }
 
@@ -325,6 +339,7 @@ export default function App() {
     <>
       <div className="app" key={screen}>{view}</div>
       {station.isMock && <DemoPanel station={station} item={item} />}
+      {DEBUG && <DebugPanel />}
     </>
   );
 }

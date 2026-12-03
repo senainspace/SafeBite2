@@ -4,6 +4,7 @@
 //   listProfiles(), saveProfile(encoded), deleteProfile(id)  -> Promise<encoded profiles>
 //   callbacks: onState(present), onResult(jsonText), onProfiles(list), onDisconnect()
 // Protocol: see pi/station_logic.py
+import { dbg } from './debug.js';
 
 export const SERVICE = '12345678-1234-5678-1234-56789abcdef0';
 const STATE = '12345678-1234-5678-1234-56789abcdef1';    // Pi -> phone: "1" item, "0" none
@@ -99,6 +100,8 @@ export class BleStation {
     if (!this.connected || !this.chars) throw new Error('Not connected');
     const ch = this.chars.photo;
     const who = profileId && /^[A-Za-z0-9_-]{1,24}$/.test(profileId) && profileId !== 'guest' ? ':' + profileId : '';
+    dbg('sending photo', bytes.length, 'bytes,', Math.ceil(bytes.length / CHUNK), 'chunks, write mode:', ch.writeValueWithResponse ? 'withResponse' : 'writeValue');
+    const t0 = Date.now();
     await write(ch, encoder.encode('S' + bytes.length + who));
     for (let i = 0; i < bytes.length; i += CHUNK) {
       if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
@@ -106,6 +109,7 @@ export class BleStation {
       await write(ch, bytes.slice(i, i + CHUNK));
       onProgress(Math.round((Math.min(bytes.length, i + CHUNK) / bytes.length) * 100));
     }
+    dbg('photo written in', ((Date.now() - t0) / 1000).toFixed(1), 's')
   }
 
   /* ---------- profiles (stored in the Pi's SQLite database) ---------- */
