@@ -7,6 +7,7 @@ import { MockStation } from './lib/mockStation.js';
 import { BleStation } from './lib/bleStation.js';
 import { go, useHash } from './lib/router.js';
 import Welcome from './screens/Welcome.jsx';
+import Product from './screens/Product.jsx';
 import { Allergens, Profiles, Spice } from './screens/ProfileScreens.jsx';
 import { Connect, Home } from './screens/Station.jsx';
 import { Camera, Scanning } from './screens/Scan.jsx';
@@ -17,11 +18,11 @@ import { DEBUG, dbg } from './lib/debug.js';
 import { keepScreenOn } from './lib/wakeLock.js';
 
 const SCREENS = ['Main', 'Allergens', 'Spice', 'Connect', 'Home', 'Camera', 'Scanning',
-  'Result', 'NoMatch', 'Unverified', 'Profiles'];
+  'Result', 'NoMatch', 'Unverified', 'Profiles', 'Product'];
 const NEEDS_STATION = ['Home', 'Camera', 'Scanning'];
 // When the station reports an item ("1"), these screens jump to the camera screen.
 // Not while editing a profile, sending a photo or already on the camera.
-const TRIGGER_FROM = ['Home', 'Connect', 'Profiles', 'Result', 'NoMatch', 'Unverified'];
+const TRIGGER_FROM = ['Home', 'Connect', 'Profiles', 'Result', 'NoMatch', 'Unverified', 'Product'];
 // Add ?mock to the address to use the fake station (demo panel) instead of Bluetooth.
 const USE_MOCK = new URLSearchParams(location.search).has('mock');
 const RESULT_SCREENS = ['Result', 'NoMatch', 'Unverified'];
@@ -35,6 +36,9 @@ function guard(id, s) {
   if (id === 'Scanning' && !s.scan) return s.connected ? 'Home' : 'Connect';
   if (RESULT_SCREENS.includes(id) && (!s.result || s.result.screen !== id)) return s.connected ? 'Home' : 'Connect';
   if ((id === 'Allergens' || id === 'Spice') && !s.draft) return 'Profiles';
+  if (id === 'Product' && !(s.result && (s.result.screen === 'Result' || s.result.screen === 'NoMatch'))) {
+    return s.connected ? 'Home' : 'Connect';
+  }
   return id;
 }
 
@@ -55,6 +59,8 @@ export default function App() {
   const [scan, setScan] = useState(null);          // { pct, phase: 'prep' | 'send' | 'reconnect' | 'wait' }
   const [result, setResult] = useState(null);
   const [photoUrl, setPhotoUrl] = useState(null);
+  const [info, setInfo] = useState({ code: null, state: 'none', data: null }); // product page details
+  const [productFrom, setProductFrom] = useState('Home');
 
   // Active profile. 'guest' only when chosen; otherwise (new phone, or the chosen
   // profile is gone) the first saved profile is used instead of silently scanning as a guest.
@@ -240,6 +246,34 @@ export default function App() {
     }
   }
 
+  /* ---------- Product page ---------- */
+  async function loadInfo(force) {
+    const code = result?.code;
+    if (!code) { setInfo({ code: null, state: 'none', data: null }); return; }
+    if (!force && info.code === code && info.state === 'ok') return;     // already here
+    if (!station.connected) { setInfo({ code, state: 'offline', data: null }); return; }
+    setInfo({ code, state: 'loading', data: null });
+    try {
+      const data = await station.productInfo(code);
+      dbg('product details', code, data.ingredients.length, 'chars');
+      setInfo(cur => (cur.code === code ? { code, state: 'ok', data } : cur));
+    } catch (e) {
+      dbg('product details failed', e);
+      setInfo(cur => (cur.code === code ? { code, state: 'error', data: null } : cur));
+    }
+  }
+
+  function openProduct(from) {
+    setProductFrom(from);
+    go('Product');
+    loadInfo();
+  }
+
+  // connected again while the page waits for the station: load now
+  useEffect(() => {
+    if (screen === 'Product' && conn.connected && info.state === 'offline') loadInfo();
+  }, [screen, conn.connected]); // eslint-disable-line react-hooks/exhaustive-deps
+
   function disconnect() {
     station.disconnect();
     setConn({ connected: false, connecting: false, error: '' });
@@ -351,7 +385,9 @@ export default function App() {
       view = <Connect conn={conn} onConnect={connect} onDisconnect={disconnect} />;
       break;
     case 'Home':
-      view = <Home profile={profile} item={item} />;
+      view = <Home profile={profile} item={item}
+        last={result && (result.screen === 'Result' || result.screen === 'NoMatch') ? result : null}
+        onOpenLast={() => openProduct('Home')} />;
       break;
     case 'Camera':
       view = <Camera onPhoto={handlePhoto} item={item} />;
@@ -360,10 +396,14 @@ export default function App() {
       view = <Scanning scan={scan} photoUrl={photoUrl} onCancel={cancelScan} />;
       break;
     case 'Result':
-      view = <Allergic result={result} profile={profile} photoUrl={photoUrl} />;
+      view = <Allergic result={result} profile={profile} photoUrl={photoUrl} onDetails={() => openProduct('Result')} />;
       break;
     case 'NoMatch':
-      view = <NoMatch result={result} profile={profile} photoUrl={photoUrl} />;
+      view = <NoMatch result={result} profile={profile} photoUrl={photoUrl} onDetails={() => openProduct('NoMatch')} />;
+      break;
+    case 'Product':
+      view = <Product result={result} profile={profile} photoUrl={photoUrl} info={info}
+        onBack={() => go(productFrom === 'Home' ? 'Home' : result.screen)} onRetry={() => loadInfo(true)} />;
       break;
     case 'Unverified':
       view = <Unverified result={result} photoUrl={photoUrl} />;

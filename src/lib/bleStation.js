@@ -163,6 +163,21 @@ export class BleStation {
   saveProfile(encoded) { return this._request('P' + JSON.stringify(encoded)); }
   deleteProfile(id) { return this._request('D' + id); }
 
+  // Product page: brand, quantity, ingredients text (sent in pieces by the Pi).
+  async productInfo(code) {
+    if (!/^\d{6,14}$/.test(code || '')) throw new Error('Bad barcode');
+    const list = await this._request('I' + code);
+    // an older ble.py answers "I" with the profile list: no product details there
+    if (list.kind !== 'i' || !list.length) throw new Error('NO_DETAILS');
+    const [head, ...parts] = list;
+    return {
+      found: head.f === 1,
+      brand: typeof head.b === 'string' ? head.b : '',
+      quantity: typeof head.q === 'string' ? head.q : '',
+      ingredients: parts.map(p => (typeof p.x === 'string' ? p.x : '')).join(''),
+    };
+  }
+
   // One command at a time; the Pi answers with the full list.
   _request(cmd) {
     const run = () => new Promise((resolve, reject) => {
@@ -197,11 +212,12 @@ export class BleStation {
     const list = this.lines;
     this.lines = [];
     if (list.length !== o.end) return;          // a notification was lost: wait for timeout / next list
+    Object.defineProperty(list, 'kind', { value: o.k || 'profiles' }); // 'i' = product details
     if (this.pending) {
       const req = this.pending;
       this.pending = null;
       req.resolve(list);
-    } else {
+    } else if (list.kind === 'profiles') {
       this.onProfiles(list);                    // another phone changed the profiles
     }
   }

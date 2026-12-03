@@ -5,7 +5,8 @@ import urllib.parse
 import urllib.request
 
 UA = "SafeBite-student-project/1.0"
-FIELDS = "code,product_name,product_name_tr,allergens_tags,traces_tags"
+FIELDS = ("code,product_name,product_name_tr,allergens_tags,traces_tags,"
+          "ingredients_text_tr,ingredients_text,ingredients_text_en,brands,quantity")
 
 
 def _get(url, timeout):
@@ -16,6 +17,12 @@ def _get(url, timeout):
 
 def product_name(p, code):
     return (p.get("product_name_tr") or p.get("product_name") or code).strip()
+
+
+def extra(p):
+    """Ingredients (Turkish first), brand, quantity for the phone's product page."""
+    ing = p.get("ingredients_text_tr") or p.get("ingredients_text") or p.get("ingredients_text_en") or ""
+    return {"ingredients": ing, "brand": (p.get("brands") or "").split(",")[0], "quantity": p.get("quantity") or ""}
 
 
 def fetch_product(code, timeout=6):

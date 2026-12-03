@@ -32,7 +32,7 @@ def main(max_pages=None):
             code = str(p.get("code", "")).strip()
             if code.isdigit():
                 db.save_product(con, code, off_api.product_name(p, code),
-                                p.get("allergens_tags"), p.get("traces_tags"), "tr")
+                                p.get("allergens_tags"), p.get("traces_tags"), "tr", off_api.extra(p))
         con.execute("INSERT OR REPLACE INTO meta VALUES ('tr_page', ?)", (str(page),))
         con.commit()
         print(f"sayfa {page}/{total_pages}: {len(products)} urun")
@@ -46,7 +46,7 @@ def main(max_pages=None):
             p = off_api.fetch_product(code)
             if p:
                 db.save_product(con, code, off_api.product_name(p, code),
-                                p.get("allergens_tags"), p.get("traces_tags"), "manual")
+                                p.get("allergens_tags"), p.get("traces_tags"), "manual", off_api.extra(p))
                 con.commit()
                 print("eklendi:", code)
             else:

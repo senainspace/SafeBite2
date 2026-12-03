@@ -131,7 +131,8 @@ for i in range(0, len(photo), 180):
 check(len(st.photos) == 1 and st.photos[0] == (photo, "p2"), "photo reassembled with profile id")
 data, pid = st.photos.pop()
 res = st.check(data, pid)
-check(res == {"s": "ok", "n": "Yulaf Ezmesi", "a": ["gluten"], "t": ["milk", "nuts"]}, "barcode read + product found: " + str(res))
+check(res == {"s": "ok", "c": "8690526069500", "n": "Yulaf Ezmesi", "a": ["gluten"], "t": ["milk", "nuts"]},
+      "barcode read + product found: " + str(res))
 res = st.check(phone_photo("4006381333931", 0.5, 0, 0, 2))
 check(res == {"s": "not_found", "n": "4006381333931"}, "unknown product -> not_found")
 blank = io.BytesIO()
@@ -148,6 +149,38 @@ check(rows[0] == ("p2", "8690526069500", "ok") and len(rows) == 4, "scans logged
 long = fit({"s": "ok", "n": "Çok uzun Türkçe ürün adı " * 5, "a": ["milk", "gluten", "eggs", "nuts", "peanuts",
             "soybeans", "fish", "crustaceans", "molluscs", "sesame-seeds", "celery"], "t": ["mustard"]})
 check(len(db.pack(long)) <= 180 and len(long["a"]) == 11, "long name shortened, allergens kept")
+
+# ---------- 5b. product details for the phone's product page ----------
+import json  # noqa: E402
+from station_logic import split_text  # noqa: E402
+ing = "Buğday unu, şeker, *süt tozu*, fındık (%5), " * 20
+db.save_product(con, "8690504017301", "Çubuk kraker 40 g", ["en:gluten"], [], "tr",
+                {"ingredients": ing, "brand": "Eti, Ülker", "quantity": "40 g"})
+con.commit()
+out = st.run_command(b"I8690504017301")
+objs = [json.loads(x) for x in out]
+check(all(len(x) <= 180 for x in out), "details: every notification <= 180 bytes")
+check(objs[0] == {"b": "Eti, Ülker", "q": "40 g", "f": 1} and objs[-1] == {"end": len(out) - 1, "k": "i"},
+      "details: head + end marker " + str(objs[0]))
+check("".join(o.get("x", "") for o in objs[1:-1]) == " ".join(ing.split()), "details: ingredients rebuilt exactly")
+out = st.run_command(b"I4006381333931")
+check([json.loads(x) for x in out] == [{"b": "", "q": "", "f": 0}, {"end": 1, "k": "i"}], "details: unknown product")
+check(st.run_command(b"Iabc")[0] == b'{"b":"","q":"","f":0}', "details: junk barcode")
+check(split_text("") == [], "split empty text")
+old_dir = tempfile.mkdtemp()                   # database made by the previous version
+import sqlite3  # noqa: E402
+o = sqlite3.connect(os.path.join(old_dir, "old.db"))
+o.execute("CREATE TABLE products(code TEXT PRIMARY KEY, name TEXT, allergens TEXT, traces TEXT, source TEXT, updated INTEGER)")
+o.execute("INSERT INTO products VALUES ('96385074','Eski','milk','','csv',0)")
+o.commit(); o.close()
+o = db.connect(os.path.join(old_dir, "old.db"))
+p = db.find_product(o, "96385074")
+check(p["a"] == ["milk"] and p["ingredients"] == "", "old database upgraded, data kept")
+check(db.merge_product(o, "96385074", "Eski", [], [], "csv", {"ingredients": "süt"}) == "updated"
+      and db.find_product(o, "96385074")["ingredients"] == "süt", "ingredients filled in later")
+check(db.merge_product(o, "96385074", "Eski", [], [], "csv", {"ingredients": ""}) == "unchanged"
+      and db.find_product(o, "96385074")["ingredients"] == "süt", "ingredients never erased")
+o.close()
 
 # ---------- 6. CSV import (merge rules, delimiter, broken rows) ----------
 check(db.clean_code("8690504017301") == "8690504017301" and db.clean_code(" 08690504017301 ") == "8690504017301",
@@ -180,6 +213,7 @@ c2 = db.connect(os.environ["SAFEBITE_DB"])
 rows = c2.execute("SELECT code, name, allergens, traces FROM products ORDER BY code").fetchall()
 check(rows == [("8690000000005", "Su", "", ""), ("96385074", "Bisküvi", "gluten,milk", "nuts")],
       "small CSV: comma delimiter, BOM, quoted newline, '-' = no data, bad rows skipped: " + str(rows))
+check(db.find_product(c2, "96385074")["ingredients"] == "un, süt (yeni satır)", "small CSV: ingredients stored on one line")
 
 # ---------- 7. barcode reading from phone-like photos ----------
 cases = [(w, a, b) for w in (0.7, 0.45, 0.3, 0.2) for a in (0, 8, 20) for b in (0, 1.0)]

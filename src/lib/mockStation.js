@@ -11,9 +11,9 @@ function savePi(list) {
 }
 
 export const MOCK_RESULTS = {
-  allergic:   { label: 'Alerjen var (süt, kabuklu yemiş)', data: { s: 'ok', n: 'Kakaolu fındık kreması', a: ['milk', 'nuts'], t: ['soybeans'] } },
-  trace:      { label: 'Eser miktar (iz)',                 data: { s: 'ok', n: 'Yulaf ezmesi', a: ['gluten'], t: ['nuts', 'milk'] } },
-  nomatch:    { label: 'Eşleşme yok (sadece gluten)',      data: { s: 'ok', n: 'Kraker <b>test</b>', a: ['gluten', 'mustard'], t: [] } },
+  allergic:   { label: 'Alerjen var (süt, kabuklu yemiş)', data: { s: 'ok', c: '8690526095417', n: 'Kakaolu fındık kreması', a: ['milk', 'nuts'], t: ['soybeans'] } },
+  trace:      { label: 'Eser miktar (iz)',                 data: { s: 'ok', c: '8690526069500', n: 'Yulaf ezmesi', a: ['gluten'], t: ['nuts', 'milk'] } },
+  nomatch:    { label: 'Eşleşme yok (sadece gluten)',      data: { s: 'ok', c: '8690504017301', n: 'Kraker <b>test</b>', a: ['gluten', 'mustard'], t: [] } },
   empty:      { label: 'Alerjen bilgisi boş',              data: { s: 'ok', n: 'Maden suyu', a: [], t: [] } },
   no_barcode: { label: 'Barkod okunamadı',                 data: { s: 'no_barcode' } },
   not_found:  { label: 'Ürün veritabanında yok',           data: { s: 'not_found', n: '8690000000000' } },
@@ -79,6 +79,16 @@ export class MockStation {
     return this.profiles.map(p => ({ ...p }));
   }
   listProfiles() { return this._answer(); }
+  async productInfo(code) {
+    await sleep(400);
+    if (!this.connected) throw new Error('Disconnected');
+    if (code === '8690504017301') return { found: true, brand: '', quantity: '', ingredients: '' };
+    return {
+      found: true, brand: 'Örnek <i>marka</i>', quantity: '50 g',
+      ingredients: 'Şeker, bitkisel yağ (palm), *fındık* (%13), yağsız *süt tozu*, kakao tozu, '
+        + 'emülgatör (*soya* lesitini), aroma verici. ' + 'Uzun metin denemesi. '.repeat(12),
+    };
+  }
   saveProfile(p) {
     if (this.connected) savePi(this.profiles = [...this.profiles.filter(x => x.i !== p.i), { ...p }]);
     return this._answer();

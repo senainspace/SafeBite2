@@ -37,8 +37,10 @@ export function evaluate(r, profile) {
   const hit = (id, list) => ALLERGEN[id].tags.some(tag => list.includes(tag));
   const found = profile.allergens.filter(id => hit(id, a));
   const trace = profile.allergens.filter(id => !found.includes(id) && hit(id, t));
-  if (found.length || trace.length) return { screen: 'Result', name, found, trace };
-  return { screen: 'NoMatch', name, listed: a, traces: t };
+  // code + full lists are kept for the product page
+  const code = typeof r.c === 'string' && /^\d{6,14}$/.test(r.c) ? r.c : '';
+  if (found.length || trace.length) return { screen: 'Result', name, code, found, trace, listed: a, traces: t };
+  return { screen: 'NoMatch', name, code, listed: a, traces: t };
 }
 
 export function parseResult(text) {

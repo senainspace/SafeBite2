@@ -1,4 +1,4 @@
-import { SPICE, allergenText } from '../lib/data.js';
+import { ALLERGEN, SPICE, allergenText } from '../lib/data.js';
 import { go } from '../lib/router.js';
 import { Btn, Hero, Icon, Nav, Row } from '../components/ui.jsx';
 
@@ -40,7 +40,10 @@ function greeting() {
 }
 
 /* Home: status, active profile, take photo */
-export function Home({ profile, item }) {
+export function Home({ profile, item, last, onOpenLast }) {
+  const lastSub = last && (last.screen === 'Result'
+    ? 'Alerjen var · ' + [...last.found, ...last.trace].map(id => ALLERGEN[id].label).join(', ')
+    : 'Alerjenlerinden hiçbiri listelenmemiş');
   return (
     <section className="screen">
       <div className="home-top">
@@ -67,9 +70,22 @@ export function Home({ profile, item }) {
           </div>
         </div>
         <div className="sheet pt22">
-          <div className="title sm">Nasıl çalışır?</div>
-          <Row color="#4FA98A" icon="i-leaf" title="1. Ürünü plakaya koy" sub="İstasyon algılar, kamera ekranı açılır" />
-          <Row color="#E89B45" icon="i-camera" title="2. Barkodu çek" sub="Yakından ve net çek" />
+          {last ? (
+            <>
+              <div className="title sm">Son taranan</div>
+              <Row color={last.screen === 'Result' ? '#A8261A' : '#1F7A5C'} icon={last.screen === 'Result' ? 'i-warn' : 'i-ok'}
+                title={last.name || 'Bilinmeyen ürün'} sub={lastSub} onClick={onOpenLast}>
+                <span className="chev"><Icon id="i-chev" /></span>
+              </Row>
+              <Row color="#4FA98A" icon="i-leaf" title="Yeni ürün için plakaya koy" sub="Kamera ekranı kendiliğinden açılır" />
+            </>
+          ) : (
+            <>
+              <div className="title sm">Nasıl çalışır?</div>
+              <Row color="#4FA98A" icon="i-leaf" title="1. Ürünü plakaya koy" sub="İstasyon algılar, kamera ekranı açılır" />
+              <Row color="#E89B45" icon="i-camera" title="2. Barkodu çek" sub="Yakından ve net çek" />
+            </>
+          )}
           <div className="grow" />
           <Btn onClick={() => go('Camera')}>FOTOĞRAF ÇEK</Btn>
         </div>

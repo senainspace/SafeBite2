@@ -11,6 +11,8 @@
 - A product without allergen data is stored with empty lists: the app shows
   it as "Unverified", never as "safe". Traces ("may contain") go to traces.
 - Rows without a valid barcode, or with a broken column count, are skipped.
+- Ingredients text (Turkish first), brand and quantity are stored for the
+  phone's product page. They are only shown, never used for the safety decision.
 """
 import csv
 import os
@@ -45,7 +47,13 @@ def find_columns(header):
     name_cols = [idx[h] for h in preferred if h in idx]
     lang_names = {h[len("product_name_"):]: idx[h] for h in idx if h.startswith("product_name_")}
     other_names = [i for h, i in idx.items() if h.startswith("product_name_") and i not in name_cols]
+    ing_first = ["ingredients_text_tr", "ingredients_text", "ingredients_text_en"]
+    ing_cols = [idx[h] for h in ing_first if h in idx]
+    ing_lang = {h[len("ingredients_text_"):]: idx[h] for h in idx if h.startswith("ingredients_text_")}
+    ing_other = [i for h, i in idx.items() if h.startswith("ingredients_text_") and i not in ing_cols]
     return {
+        "ingredients": ing_cols, "ing_lang": ing_lang, "ing_other": ing_other,
+        "brands": idx.get("brands"), "quantity": idx.get("quantity"),
         "code": idx["code"], "lc": idx.get("lc"), "allergens": a_cols, "traces": t_cols,
         "names": name_cols, "lang_names": lang_names, "other_names": other_names,
         "a_names": a_names, "t_names": t_names,
@@ -76,6 +84,16 @@ def product_name(row, c, code):
     return code
 
 
+def extra(row, c):
+    """Ingredients (Turkish, then generic, English, product language, any), brand, quantity."""
+    lc = row[c["lc"]].strip() if c["lc"] is not None else ""
+    order = c["ingredients"] + ([c["ing_lang"][lc]] if lc in c["ing_lang"] else []) + c["ing_other"]
+    ing = next((row[i].strip() for i in order if row[i].strip()), "")
+    brand = row[c["brands"]].split(",")[0].strip() if c["brands"] is not None else ""
+    qty = row[c["quantity"]].strip() if c["quantity"] is not None else ""
+    return {"ingredients": ing, "brand": brand, "quantity": qty}
+
+
 def main(path, db_path=None):
     if not os.path.exists(path):
         sys.exit(f"File not found: {path}")
@@ -86,7 +104,7 @@ def main(path, db_path=None):
 
     con = db.connect(db_path)
     stats = dict(rows=0, new=0, updated=0, unchanged=0, bad_code=0, bad_row=0, html=0,
-                 with_data=0, without_data=0)
+                 with_data=0, without_data=0, with_ing=0)
     started = time.time()
     with open(path, encoding="utf-8-sig", newline="") as f:
         reader = csv.reader(f, delimiter=delim)
@@ -96,6 +114,7 @@ def main(path, db_path=None):
         print(f"Delimiter: {'TAB' if delim == chr(9) else repr(delim)}, columns: {len(header)}")
         print("Allergen columns:", ", ".join(c["a_names"]) or "NONE")
         print("Trace columns:   ", ", ".join(c["t_names"]) or "NONE")
+        print("Ingredient columns:", len(c["ingredients"]) + len(c["ing_other"]))
         if not c["a_names"]:
             print("WARNING: no allergen column found: every product will be 'Unverified'.")
 
@@ -112,7 +131,9 @@ def main(path, db_path=None):
                 stats["bad_code"] += 1
                 continue
             a, t = tags(row, c["allergens"]), tags(row, c["traces"])
-            result = db.merge_product(con, code, product_name(row, c, code), a, t, "csv")
+            ex = extra(row, c)
+            stats["with_ing"] += bool(ex["ingredients"])
+            result = db.merge_product(con, code, product_name(row, c, code), a, t, "csv", ex)
             stats[result] += 1
             if db.normalize_tags(a) or db.normalize_tags(t):
                 stats["with_data"] += 1
@@ -125,6 +146,7 @@ def main(path, db_path=None):
 
     total = con.execute("SELECT COUNT(*) FROM products").fetchone()[0]
     total_data = con.execute("SELECT COUNT(*) FROM products WHERE allergens != '' OR traces != ''").fetchone()[0]
+    total_ing = con.execute("SELECT COUNT(*) FROM products WHERE ingredients != ''").fetchone()[0]
     con.close()
 
     s = stats
@@ -142,6 +164,7 @@ def main(path, db_path=None):
           f"{s['without_data']} without (shown as 'Unverified')")
     print(f"Database now:     {total} products, {total_data} with allergen data, "
           f"{total - total_data} without")
+    print(f"Ingredients:      {s['with_ing']} in this file, {total_ing} in the database")
 
 
 if __name__ == "__main__":

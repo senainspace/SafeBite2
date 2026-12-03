@@ -1,6 +1,6 @@
 import { ALLERGEN, prettyTag } from '../lib/data.js';
 import { go } from '../lib/router.js';
-import { Btn, Hero, Photo, Row } from '../components/ui.jsx';
+import { Btn, Hero, Icon, Photo, Row } from '../components/ui.jsx';
 
 // All text is rendered by React, so product names are HTML-escaped automatically.
 // Safety: never say "güvenli" (safe).
@@ -23,7 +23,7 @@ function Shell({ variant, title, photoUrl, children }) {
   );
 }
 
-export function Allergic({ result, profile, photoUrl }) {
+export function Allergic({ result, profile, photoUrl, onDetails }) {
   const parts = [];
   if (result.found.length) parts.push('İçerir: ' + lower(result.found));
   if (result.trace.length) parts.push('Eser miktarda içerebilir: ' + lower(result.trace));
@@ -36,14 +36,16 @@ export function Allergic({ result, profile, photoUrl }) {
         {result.trace.map(id => <Stat key={id} label={ALLERGEN[id].label} value="Eser" />)}
       </div>
       <Row color="#A8261A" icon="i-warn" title={`${profile.name} için uygun değil`} sub={parts.join(' · ')} />
-      <Row color="#1F7A5C" icon="i-barcode" title="Ürün bilgisi" sub="Open Food Facts · istasyon veritabanı" />
+      <Row color="#1F7A5C" icon="i-barcode" title="Ürün bilgisi" sub="İçindekiler ve tüm alerjenler"
+        onClick={onDetails}><span className="chev"><Icon id="i-chev" /></span></Row>
       <div className="grow" />
       <Btn onClick={done}>TAMAM</Btn>
+      <Btn soft onClick={onDetails}>ÜRÜN DETAYI</Btn>
     </Shell>
   );
 }
 
-export function NoMatch({ result, profile, photoUrl }) {
+export function NoMatch({ result, profile, photoUrl, onDetails }) {
   const listed = result.listed.length
     ? 'Listelenen alerjenler: ' + result.listed.map(prettyTag).join(', ')
     : 'Listelenen alerjen yok';
@@ -59,6 +61,7 @@ export function NoMatch({ result, profile, photoUrl }) {
       <Row color="#E89B45" icon="i-warn" title="Etiketi kontrol et" sub="Ürün bilgisi eksik olabilir" />
       <div className="grow" />
       <Btn onClick={done}>TAMAM</Btn>
+      <Btn soft onClick={onDetails}>ÜRÜN DETAYI</Btn>
     </Shell>
   );
 }

@@ -105,6 +105,20 @@ def normalize_tags(tags):
     return sorted(out)
 
 
+# Extra product details shown on the phone's product page (not used for the safety decision)
+EXTRA = ("ingredients", "brand", "quantity")
+MAX_INGREDIENTS = 2000      # characters kept
+
+
+def clean_extra(extra):
+    out = {}
+    for k in EXTRA:
+        v = (extra or {}).get(k) or ""
+        v = " ".join(str(v).split())           # one line, single spaces
+        out[k] = v[:MAX_INGREDIENTS] if k == "ingredients" else v[:60]
+    return out
+
+
 def connect(path=None):
     con = sqlite3.connect(path or DB_PATH, timeout=10)
     con.execute("PRAGMA journal_mode=WAL")
@@ -119,6 +133,12 @@ def connect(path=None):
             id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, profile_id TEXT,
             code TEXT, status TEXT, name TEXT, allergens TEXT, traces TEXT);
     """)
+    # columns added later: add them to an existing database without losing data
+    have = {r[1] for r in con.execute("PRAGMA table_info(products)")}
+    for col in EXTRA:
+        if col not in have:
+            con.execute(f"ALTER TABLE products ADD COLUMN {col} TEXT DEFAULT ''")
+    con.commit()
     return con
 
 
@@ -140,38 +160,49 @@ def clean_code(raw):
     return code if valid_gtin(code) else None
 
 
-def merge_product(con, code, name, allergens_tags, traces_tags, source):
+def merge_product(con, code, name, allergens_tags, traces_tags, source, extra=None):
     """Insert or update a product without ever losing allergen information.
 
     - new product                      -> inserted
     - new data has no allergen info    -> existing allergens/traces kept
     - both have allergen info          -> union (more warnings is the safe side)
+    - ingredients / brand / quantity: filled in when still empty, never erased
     Returns 'new', 'updated' or 'unchanged'.
     """
+    ex = clean_extra(extra)
     a_new = set(normalize_tags(allergens_tags))
     t_new = set(normalize_tags(traces_tags))
     name = (name or "").strip() or code
-    row = con.execute("SELECT name, allergens, traces FROM products WHERE code=?", (code,)).fetchone()
+    row = con.execute("SELECT name, allergens, traces, ingredients, brand, quantity FROM products WHERE code=?",
+                      (code,)).fetchone()
     if not row:
-        con.execute("INSERT INTO products VALUES (?,?,?,?,?,?)",
+        con.execute("INSERT INTO products(code, name, allergens, traces, source, updated, ingredients, brand, quantity)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
                     (code, name, ",".join(sorted(a_new)), ",".join(sorted(t_new - a_new)),
-                     source, int(time.time())))
+                     source, int(time.time()), ex["ingredients"], ex["brand"], ex["quantity"]))
         return "new"
-    old_name, a_old, t_old = row
+    old_name, a_old, t_old = row[:3]
+    old_ex = dict(zip(EXTRA, (x or "" for x in row[3:])))
     a = set(filter(None, a_old.split(","))) | a_new
     t = (set(filter(None, t_old.split(","))) | t_new) - a
     keep_name = old_name if old_name and old_name != code else name
-    if (keep_name, ",".join(sorted(a)), ",".join(sorted(t))) == (old_name, a_old, t_old):
+    new_ex = {k: old_ex[k] or ex[k] for k in EXTRA}
+    if (keep_name, ",".join(sorted(a)), ",".join(sorted(t))) == (old_name, a_old, t_old) and new_ex == old_ex:
         return "unchanged"
-    con.execute("UPDATE products SET name=?, allergens=?, traces=?, source=?, updated=? WHERE code=?",
-                (keep_name, ",".join(sorted(a)), ",".join(sorted(t)), source, int(time.time()), code))
+    con.execute("UPDATE products SET name=?, allergens=?, traces=?, source=?, updated=?,"
+                " ingredients=?, brand=?, quantity=? WHERE code=?",
+                (keep_name, ",".join(sorted(a)), ",".join(sorted(t)), source, int(time.time()),
+                 new_ex["ingredients"], new_ex["brand"], new_ex["quantity"], code))
     return "updated"
 
 
-def save_product(con, code, name, allergens_tags, traces_tags, source):
-    con.execute("INSERT OR REPLACE INTO products VALUES (?,?,?,?,?,?)",
+def save_product(con, code, name, allergens_tags, traces_tags, source, extra=None):
+    ex = clean_extra(extra)
+    con.execute("INSERT OR REPLACE INTO products(code, name, allergens, traces, source, updated,"
+                " ingredients, brand, quantity) VALUES (?,?,?,?,?,?,?,?,?)",
                 (code, (name or code).strip(), ",".join(normalize_tags(allergens_tags)),
-                 ",".join(normalize_tags(traces_tags)), source, int(time.time())))
+                 ",".join(normalize_tags(traces_tags)), source, int(time.time()),
+                 ex["ingredients"], ex["brand"], ex["quantity"]))
 
 
 def code_variants(code):
@@ -186,12 +217,15 @@ def code_variants(code):
 
 def find_product(con, code):
     variants = code_variants(code)
-    q = "SELECT name, allergens, traces FROM products WHERE code IN (%s)" % ",".join("?" * len(variants))
+    q = ("SELECT code, name, allergens, traces, ingredients, brand, quantity FROM products"
+         " WHERE code IN (%s)" % ",".join("?" * len(variants)))
     row = con.execute(q, variants).fetchone()
     if not row:
         return None
-    name, a, t = row
-    return {"name": name, "a": [x for x in a.split(",") if x], "t": [x for x in t.split(",") if x]}
+    found, name, a, t, ing, brand, qty = row
+    return {"code": found, "name": name, "a": [x for x in a.split(",") if x],
+            "t": [x for x in t.split(",") if x],
+            "ingredients": ing or "", "brand": brand or "", "quantity": qty or ""}
 
 
 # ---------- profiles ----------

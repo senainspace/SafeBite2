@@ -539,3 +539,21 @@ h1, h2 { margin: 0; }
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+/* ---------- Product page ---------- */
+.sheet.product { gap: 14px; }
+.sheet.product .section { display: flex; flex-direction: column; gap: 8px; }
+.tag-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.tag {
+  padding: 6px 12px;
+  border-radius: 14px;
+  background: #F1F7F4;
+  border: 1px solid #DDEBE5;
+  font-size: 13px;
+  font-weight: 500;
+}
+.tag.mine { background: #FCE4E1; border-color: #E0766F; color: #A8261A; font-weight: 600; }
+.ingredients { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.ingredients b { font-weight: 700; }
+.sheet.product .note { padding: 10px 12px; border-radius: 12px; background: #FFF6E8; }
+.link { color: var(--green); font-weight: 600; text-decoration: underline; }
