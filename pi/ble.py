@@ -21,11 +21,21 @@ async def main():
     logic = StationLogic()
 
     def on_write(c, value, **kw):
-        uuid = str(c.uuid).lower()
-        if uuid == PHOTO:
-            logic.on_photo_write(value)
-        elif uuid == PROFILES:
-            logic.on_profile_write(value)
+        # Errors here would be swallowed by D-Bus: print them.
+        try:
+            uuid = str(c.uuid).lower()
+            if uuid == PHOTO:
+                started = logic.receiving()
+                logic.on_photo_write(value)
+                if logic.receiving() and not started:
+                    print("Foto basladi:", logic.size, "bayt bekleniyor")
+            elif uuid == PROFILES:
+                print("Profil komutu geldi:", bytes(value)[:1].decode(errors="replace"))
+                logic.on_profile_write(value)
+            else:
+                print("Bilinmeyen yazma:", uuid, len(value), "bayt")
+        except Exception as e:
+            print("Yazma hatasi:", repr(e))
 
     server = BlessServer(name="SafeBite")
     server.read_request_func = lambda c, **kw: c.value

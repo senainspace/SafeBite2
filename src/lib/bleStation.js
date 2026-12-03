@@ -13,6 +13,8 @@ const RESULT = '12345678-1234-5678-1234-56789abcdef3';   // Pi -> phone: JSON re
 const PROFILES = '12345678-1234-5678-1234-56789abcdef4'; // both: profile commands / list
 const CHUNK = 180;
 const PROFILE_TIMEOUT_MS = 6000;
+const KEEPALIVE_MS = 15000;        // read the plate state now and then so the link never sits idle
+const RETRY_DELAYS = [500, 1500, 3000, 6000]; // automatic reconnect after an unexpected drop
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -37,6 +39,11 @@ export class BleStation {
     this.onResult = () => {};
     this.onProfiles = () => {};
     this.onDisconnect = () => {};
+    this.onReconnecting = () => {};
+    this.onReconnect = () => {};
+    this.userClosed = false;
+    this.busy = false;             // photo being written: no keep-alive reads meanwhile
+    this.keepTimer = null;
     this._onGone = () => this._lost();
     this._onState = e => this._setItem(text(e.target.value).trim() === '1');
     this._onResult = e => this.onResult(text(e.target.value));
@@ -48,6 +55,7 @@ export class BleStation {
     if (!bluetoothAvailable()) {
       throw new Error('NO_BLUETOOTH');
     }
+    this.userClosed = false;
     if (!this.device) {
       this.device = await navigator.bluetooth.requestDevice({
         // the name filter is a fallback in case the Pi does not advertise the service UUID
@@ -57,26 +65,7 @@ export class BleStation {
       this.device.addEventListener('gattserverdisconnected', this._onGone);
     }
     try {
-      const server = await this.device.gatt.connect();
-      const service = await server.getPrimaryService(SERVICE);
-      const [state, photo, result] = await Promise.all(
-        [STATE, PHOTO, RESULT].map(u => service.getCharacteristic(u)));
-      // older ble.py has no profile characteristic: the app still works, profiles stay local
-      const profiles = await service.getCharacteristic(PROFILES).catch(() => null);
-      this.chars = { state, photo, result, profiles };
-
-      state.addEventListener('characteristicvaluechanged', this._onState);
-      result.addEventListener('characteristicvaluechanged', this._onResult);
-      await state.startNotifications();
-      await result.startNotifications();
-      if (profiles) {
-        profiles.addEventListener('characteristicvaluechanged', this._onProfile);
-        await profiles.startNotifications();
-      }
-
-      this.connected = true;
-      // current plate state (an item may already be on it)
-      this._setItem(text(await state.readValue()).trim() === '1', true);
+      await this._setup();
     } catch (e) {
       // failed half way: start clean next time (the user may pick another device)
       this._cleanup();
@@ -87,7 +76,46 @@ export class BleStation {
     }
   }
 
+  // GATT connection + characteristics + notifications (also used for reconnecting).
+  async _setup() {
+    const server = await this.device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE);
+    const [state, photo, result] = await Promise.all(
+      [STATE, PHOTO, RESULT].map(u => service.getCharacteristic(u)));
+    // older ble.py has no profile characteristic: the app still works, profiles stay local
+    const profiles = await service.getCharacteristic(PROFILES).catch(() => null);
+    this.chars = { state, photo, result, profiles };
+
+    state.addEventListener('characteristicvaluechanged', this._onState);
+    result.addEventListener('characteristicvaluechanged', this._onResult);
+    await state.startNotifications();
+    await result.startNotifications();
+    if (profiles) {
+      profiles.addEventListener('characteristicvaluechanged', this._onProfile);
+      await profiles.startNotifications();
+    }
+
+    this.connected = true;
+    // current plate state (an item may already be on it)
+    this._setItem(text(await state.readValue()).trim() === '1', true);
+    this._startKeepAlive();
+  }
+
+  _startKeepAlive() {
+    clearInterval(this.keepTimer);
+    this.keepTimer = setInterval(async () => {
+      if (!this.connected || !this.chars || this.busy || this.pending) return;
+      try {
+        // also catches a lost "item" notification
+        this._setItem(text(await this.chars.state.readValue()).trim() === '1');
+      } catch (e) {
+        dbg('keep-alive read failed', e);
+      }
+    }, KEEPALIVE_MS);
+  }
+
   disconnect() {
+    this.userClosed = true;
     if (this.device && this.device.gatt.connected) this.device.gatt.disconnect(); // fires _lost
     else this._lost();
   }
@@ -102,14 +130,19 @@ export class BleStation {
     const who = profileId && /^[A-Za-z0-9_-]{1,24}$/.test(profileId) && profileId !== 'guest' ? ':' + profileId : '';
     dbg('sending photo', bytes.length, 'bytes,', Math.ceil(bytes.length / CHUNK), 'chunks, write mode:', ch.writeValueWithResponse ? 'withResponse' : 'writeValue');
     const t0 = Date.now();
-    await write(ch, encoder.encode('S' + bytes.length + who));
-    for (let i = 0; i < bytes.length; i += CHUNK) {
-      if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-      if (!this.connected) throw new Error('Disconnected');
-      await write(ch, bytes.slice(i, i + CHUNK));
-      onProgress(Math.round((Math.min(bytes.length, i + CHUNK) / bytes.length) * 100));
+    this.busy = true;
+    try {
+      await write(ch, encoder.encode('S' + bytes.length + who));
+      for (let i = 0; i < bytes.length; i += CHUNK) {
+        if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+        if (!this.connected) throw new Error('Disconnected');
+        await write(ch, bytes.slice(i, i + CHUNK));
+        onProgress(Math.round((Math.min(bytes.length, i + CHUNK) / bytes.length) * 100));
+      }
+    } finally {
+      this.busy = false;
     }
-    dbg('photo written in', ((Date.now() - t0) / 1000).toFixed(1), 's')
+    dbg('photo written in', ((Date.now() - t0) / 1000).toFixed(1), 's');
   }
 
   /* ---------- profiles (stored in the Pi's SQLite database) ---------- */
@@ -167,6 +200,9 @@ export class BleStation {
   }
 
   _cleanup() {
+    clearInterval(this.keepTimer);
+    this.keepTimer = null;
+    this.busy = false;
     if (this.chars) {
       this.chars.state.removeEventListener('characteristicvaluechanged', this._onState);
       this.chars.result.removeEventListener('characteristicvaluechanged', this._onResult);
@@ -182,6 +218,32 @@ export class BleStation {
     this._cleanup();
     this.connected = false;
     this.item = false;
-    if (was) this.onDisconnect();
+    if (!was || this.retrying) return;   // a failed reconnect attempt: _retry carries on
+    if (this.userClosed || !this.device) { this.onDisconnect(); return; }
+    this._retry();
+  }
+
+  // Unexpected drop: reconnect on our own (no user tap needed for a device chosen before).
+  async _retry() {
+    this.retrying = true;
+    this.onReconnecting();
+    for (const delay of RETRY_DELAYS) {
+      await new Promise(r => setTimeout(r, delay));
+      if (this.userClosed || !this.device) break;
+      try {
+        dbg('reconnecting...');
+        await this._setup();
+        this.retrying = false;
+        dbg('reconnected');
+        this.onReconnect();
+        return;
+      } catch (e) {
+        dbg('reconnect failed', e);
+        this._cleanup();
+        this.connected = false;
+      }
+    }
+    this.retrying = false;
+    this.onDisconnect();
   }
 }

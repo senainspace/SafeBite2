@@ -54,7 +54,10 @@ export default function App() {
   const [result, setResult] = useState(null);
   const [photoUrl, setPhotoUrl] = useState(null);
 
-  const profile = profiles.find(p => p.id === activeId) || GUEST;
+  // Active profile. 'guest' only when chosen; otherwise (new phone, or the chosen
+  // profile is gone) the first saved profile is used instead of silently scanning as a guest.
+  const profile = profiles.find(p => p.id === activeId)
+    || (activeId === 'guest' ? GUEST : profiles[0] || GUEST);
   const screen = guard(hash, { connected: conn.connected, scan, result, draft, hasProfiles: profiles.length > 0 });
 
   // Refs so station callbacks and timers always see the latest values
@@ -168,6 +171,18 @@ export default function App() {
     onProfiles(list) {                     // another phone changed the profiles
       applyList(list);
     },
+    onReconnecting() {
+      dbg('connection lost, reconnecting');
+      stopScan('connection lost');
+      setItem(false);
+      setConn({ connected: false, connecting: true, error: 'Bağlantı koptu, yeniden bağlanılıyor...' });
+    },
+    onReconnect() {
+      setConn({ connected: true, connecting: false, error: '' });
+      setItem(station.item);
+      syncProfiles();
+      if (screenRef.current === 'Connect') go(station.item ? 'Camera' : 'Home');
+    },
     onDisconnect() {
       dbg('DISCONNECTED');
       stopScan('disconnected');
@@ -181,6 +196,8 @@ export default function App() {
     station.onResult = t => handlers.current.onResult(t);
     station.onProfiles = l => handlers.current.onProfiles(l);
     station.onDisconnect = () => handlers.current.onDisconnect();
+    station.onReconnecting = () => handlers.current.onReconnecting();
+    station.onReconnect = () => handlers.current.onReconnect();
   }, [station]);
 
   async function connect() {
@@ -209,10 +226,12 @@ export default function App() {
 
   /* ---------- Profiles (stored in the Pi's SQLite database) ---------- */
   // Merge a list from the Pi. Local edits not yet on the Pi (dirty) win,
-  // except the ones in cleanIds (the Pi just confirmed them).
+  // except the ones in cleanIds that the Pi's list really contains (confirmed).
+  // A profile the Pi did not store stays local and dirty: it is never dropped.
   function applyList(list, cleanIds = []) {
+    const onPi = new Set(list.map(o => o && o.i));
     setProfiles(prev => {
-      const keep = prev.filter(p => p.dirty && !cleanIds.includes(p.id));
+      const keep = prev.filter(p => p.dirty && !(cleanIds.includes(p.id) && onPi.has(p.id)));
       const keepIds = new Set(keep.map(p => p.id));
       const fromPi = list.map(decodeProfile)
         .filter(p => p && !keepIds.has(p.id) && !deletedRef.current.includes(p.id));
@@ -238,6 +257,7 @@ export default function App() {
       for (const p of dirty) list = await station.saveProfile(encodeProfile(p));
       if (!list) list = await station.listProfiles();
       applyList(list, dirty.map(p => p.id));
+      dbg('profiles synced:', list.length, 'on the Pi,', dirty.length, 'sent');
     } catch (e) {
       dbg('profile sync failed', e);
     }
@@ -263,7 +283,7 @@ export default function App() {
     if (station.hasProfiles()) {
       station.saveProfile(encodeProfile(p))
         .then(list => applyList(list, [p.id]))
-        .catch(e => console.warn('Profile not saved on the Pi yet:', e));
+        .catch(e => dbg('profile not saved on the Pi yet:', e));
     }
     const from = draft.from;
     setDraft(null);
@@ -276,11 +296,11 @@ export default function App() {
     setProfiles(list => list.filter(p => p.id !== id));
     deletedRef.current = [...deletedRef.current, id];
     setDeleted(deletedRef.current);
-    if (activeId === id) setActiveId('guest');
+    if (activeId === id) setActiveId(null);   // falls back to the first profile
     if (station.hasProfiles()) {
       station.deleteProfile(id)
         .then(list => { forgetDeleted(id); applyList(list); })
-        .catch(e => console.warn('Profile not deleted on the Pi yet:', e));
+        .catch(e => dbg('profile not deleted on the Pi yet:', e));
     }
     setDraft(null);
     go('Profiles');
@@ -328,7 +348,7 @@ export default function App() {
       view = <Unverified result={result} photoUrl={photoUrl} />;
       break;
     case 'Profiles':
-      view = <Profiles profiles={profiles} activeId={activeId} onSelect={setActiveId}
+      view = <Profiles profiles={profiles} activeId={profile.id} onSelect={setActiveId}
         onEdit={p => startDraft(p, 'Profiles')} onAdd={() => startDraft(null, 'Profiles')} />;
       break;
     default:

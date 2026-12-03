@@ -36,8 +36,9 @@ export function loadDeleted() {
   return Array.isArray(list) ? list.filter(x => typeof x === 'string') : [];
 }
 export function loadActiveId() {
-  const id = get('sb.active', 'guest');
-  return typeof id === 'string' ? id : 'guest';
+  // null = nothing chosen yet: the app then uses the first profile
+  const id = get('sb.active', null);
+  return typeof id === 'string' ? id : null;
 }
 export function saveLocal(profiles, deleted, activeId) {
   set('sb.profiles', profiles);
