@@ -1,0 +1,330 @@
+import { useEffect, useRef, useState } from 'react';
+import { ALLERGENS, GUEST, decodeProfile, encodeProfile, newProfileId } from './lib/data.js';
+import { loadActiveId, loadDeleted, loadProfiles, saveLocal } from './lib/storage.js';
+import { evaluate, parseResult } from './lib/evaluate.js';
+import { shrinkPhoto } from './lib/photo.js';
+import { MockStation } from './lib/mockStation.js';
+import { BleStation } from './lib/bleStation.js';
+import { go, useHash } from './lib/router.js';
+import Welcome from './screens/Welcome.jsx';
+import { Allergens, Profiles, Spice } from './screens/ProfileScreens.jsx';
+import { Connect, Home } from './screens/Station.jsx';
+import { Camera, Scanning } from './screens/Scan.jsx';
+import { Allergic, NoMatch, Unverified } from './screens/Results.jsx';
+import DemoPanel from './components/DemoPanel.jsx';
+
+const SCREENS = ['Main', 'Allergens', 'Spice', 'Connect', 'Home', 'Camera', 'Scanning',
+  'Result', 'NoMatch', 'Unverified', 'Profiles'];
+const NEEDS_STATION = ['Home', 'Camera', 'Scanning'];
+// When the station reports an item ("1"), these screens jump to the camera screen.
+// Not while editing a profile, sending a photo or already on the camera.
+const TRIGGER_FROM = ['Home', 'Connect', 'Profiles', 'Result', 'NoMatch', 'Unverified'];
+// Add ?mock to the address to use the fake station (demo panel) instead of Bluetooth.
+const USE_MOCK = new URLSearchParams(location.search).has('mock');
+const RESULT_SCREENS = ['Result', 'NoMatch', 'Unverified'];
+const TIMEOUT_MS = 20000;
+
+// Decide which screen may be shown (e.g. no station -> back to Station screen).
+function guard(id, s) {
+  if (!SCREENS.includes(id)) return s.hasProfiles ? 'Connect' : 'Main';
+  if (NEEDS_STATION.includes(id) && !s.connected) return 'Connect';
+  if (id === 'Scanning' && !s.scan) return s.connected ? 'Home' : 'Connect';
+  if (RESULT_SCREENS.includes(id) && (!s.result || s.result.screen !== id)) return s.connected ? 'Home' : 'Connect';
+  if ((id === 'Allergens' || id === 'Spice') && !s.draft) return 'Profiles';
+  return id;
+}
+
+export default function App() {
+  useHash(); // re-render on hash change
+  // Read the hash directly: go() changes it synchronously, the hashchange event comes later.
+  const hash = location.hash.slice(1);
+  const stationRef = useRef(null);
+  if (!stationRef.current) stationRef.current = USE_MOCK ? new MockStation() : new BleStation();
+  const station = stationRef.current;
+
+  const [profiles, setProfiles] = useState(loadProfiles);
+  const [deleted, setDeleted] = useState(loadDeleted);   // deleted offline, not yet on the Pi
+  const [activeId, setActiveId] = useState(loadActiveId);
+  const [draft, setDraft] = useState(null);
+  const [conn, setConn] = useState({ connected: false, connecting: false, error: '' });
+  const [item, setItem] = useState(false);
+  const [scan, setScan] = useState(null);          // { pct, phase: 'send' | 'wait' }
+  const [result, setResult] = useState(null);
+  const [photoUrl, setPhotoUrl] = useState(null);
+
+  const profile = profiles.find(p => p.id === activeId) || GUEST;
+  const screen = guard(hash, { connected: conn.connected, scan, result, draft, hasProfiles: profiles.length > 0 });
+
+  // Refs so station callbacks and timers always see the latest values
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  const connRef = useRef(conn);
+  connRef.current = conn;
+  const profilesRef = useRef(profiles);
+  profilesRef.current = profiles;
+  const deletedRef = useRef(deleted);
+  deletedRef.current = deleted;
+  const scanJob = useRef(null);                    // { ac, timer }
+
+  useEffect(() => { if (screen !== hash) location.replace('#' + screen); }, [screen, hash]);
+  useEffect(() => { saveLocal(profiles, deleted, activeId); }, [profiles, deleted, activeId]);
+
+  /* ---------- Scan ---------- */
+  function stopScan() {
+    const job = scanJob.current;
+    if (!job) return;
+    job.ac.abort();
+    clearTimeout(job.timer);
+    scanJob.current = null;
+    setScan(null);
+  }
+
+  function finish(raw) {
+    const fromScanning = screenRef.current === 'Scanning';
+    stopScan();
+    const r = evaluate(raw, profileRef.current);
+    setResult(r);
+    go(r.screen, fromScanning);
+  }
+
+  const photoRef = useRef(null);
+  function changePhoto(blob) {
+    if (photoRef.current) URL.revokeObjectURL(photoRef.current);
+    photoRef.current = blob ? URL.createObjectURL(blob) : null;
+    setPhotoUrl(photoRef.current);
+  }
+
+  async function handlePhoto(file) {
+    let blob;
+    try {
+      blob = await shrinkPhoto(file);
+    } catch (e) {
+      changePhoto(null);
+      finish({ s: 'photo_error' });
+      return;
+    }
+    stopScan();
+    changePhoto(blob);
+    const job = { ac: new AbortController(), timer: null };
+    scanJob.current = job;
+    setScan({ pct: 0, phase: 'send' });
+    go('Scanning', true);
+
+    try {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      await station.sendPhoto(bytes, pct => {
+        if (scanJob.current === job) setScan(s => (s && s.pct !== pct ? { ...s, pct } : s));
+      }, job.ac.signal, profileRef.current.id);
+    } catch (e) {
+      if (job.ac.signal.aborted || scanJob.current !== job) return;
+      finish({ s: 'send_error' });
+      return;
+    }
+    if (scanJob.current !== job) return;
+    setScan({ pct: 100, phase: 'wait' });
+    job.timer = setTimeout(() => { if (scanJob.current === job) finish({ s: 'timeout' }); }, TIMEOUT_MS);
+  }
+
+  function cancelScan() {
+    stopScan();
+    go('Home', true);
+  }
+
+  // Leaving the Scanning screen (back button etc.) cancels the scan
+  useEffect(() => {
+    if (screen !== 'Scanning' && scanJob.current && hash !== 'Scanning') stopScan();
+  }, [screen, hash]);
+
+  /* ---------- Station events ---------- */
+  const handlers = useRef({});
+  handlers.current = {
+    onState(present) {
+      setItem(present);
+      // Item placed: open the photo screen. The system camera itself needs one tap
+      // (browsers never open it without a user gesture).
+      if (present && connRef.current.connected && TRIGGER_FROM.includes(screenRef.current)
+        && document.visibilityState === 'visible') {
+        go('Camera');
+      }
+    },
+    onResult(text) {
+      if (!scanJob.current) return;      // nobody is waiting: ignore
+      finish(parseResult(text));
+    },
+    onProfiles(list) {                     // another phone changed the profiles
+      applyList(list);
+    },
+    onDisconnect() {
+      stopScan();
+      setItem(false);
+      // guard() moves station screens to Connect; a result stays visible (safety)
+      setConn({ connected: false, connecting: false, error: 'Bağlantı koptu. Tekrar bağlan.' });
+    },
+  };
+  useEffect(() => {
+    station.onState = p => handlers.current.onState(p);
+    station.onResult = t => handlers.current.onResult(t);
+    station.onProfiles = l => handlers.current.onProfiles(l);
+    station.onDisconnect = () => handlers.current.onDisconnect();
+  }, [station]);
+
+  async function connect() {
+    if (station.connected) { go('Home'); return; }
+    setConn({ connected: false, connecting: true, error: '' });
+    try {
+      await station.connect();
+      setConn({ connected: true, connecting: false, error: '' });
+      syncProfiles();
+      // an item may already be on the plate
+      if (screenRef.current === 'Connect') go(station.item ? 'Camera' : 'Home');
+    } catch (e) {
+      let error = 'Bağlanılamadı. İstasyon açık ve yakında mı?';
+      if (e && e.name === 'NotFoundError') error = "İstasyon seçilmedi. Bağlan'a dokunup SafeBite'ı seç.";
+      else if (e && e.message === 'NO_BLUETOOTH') error = "Bu tarayıcıda Bluetooth yok. iPhone'da uygulamayı Bluefy ile aç.";
+      console.warn('Connect failed:', e);
+      setConn({ connected: false, connecting: false, error });
+    }
+  }
+
+  function disconnect() {
+    station.disconnect();
+    setConn({ connected: false, connecting: false, error: '' });
+  }
+
+  /* ---------- Profiles (stored in the Pi's SQLite database) ---------- */
+  // Merge a list from the Pi. Local edits not yet on the Pi (dirty) win,
+  // except the ones in cleanIds (the Pi just confirmed them).
+  function applyList(list, cleanIds = []) {
+    setProfiles(prev => {
+      const keep = prev.filter(p => p.dirty && !cleanIds.includes(p.id));
+      const keepIds = new Set(keep.map(p => p.id));
+      const fromPi = list.map(decodeProfile)
+        .filter(p => p && !keepIds.has(p.id) && !deletedRef.current.includes(p.id));
+      return [...fromPi, ...keep];
+    });
+  }
+
+  function forgetDeleted(id) {
+    deletedRef.current = deletedRef.current.filter(x => x !== id);
+    setDeleted(deletedRef.current);
+  }
+
+  // On connect: send offline changes to the Pi, then take the Pi's list.
+  async function syncProfiles() {
+    if (!station.hasProfiles()) return;
+    try {
+      let list = null;
+      for (const id of [...deletedRef.current]) {
+        list = await station.deleteProfile(id);
+        forgetDeleted(id);
+      }
+      const dirty = profilesRef.current.filter(p => p.dirty);
+      for (const p of dirty) list = await station.saveProfile(encodeProfile(p));
+      if (!list) list = await station.listProfiles();
+      applyList(list, dirty.map(p => p.id));
+    } catch (e) {
+      console.warn('Profile sync failed (will retry on next connect):', e);
+    }
+  }
+
+  function startDraft(p, from) {
+    setDraft(p
+      ? { id: p.id, name: p.name, allergens: new Set(p.allergens), spice: p.spice, from }
+      : { id: null, name: '', allergens: new Set(), spice: 'mild', from });
+    go('Allergens');
+  }
+
+  function saveDraft() {
+    const p = {
+      id: draft.id || newProfileId(),
+      name: draft.name.trim().slice(0, 20),
+      allergens: ALLERGENS.map(a => a.id).filter(id => draft.allergens.has(id)),
+      spice: draft.spice,
+      dirty: true,                         // until the Pi confirms it
+    };
+    setProfiles(list => (list.some(x => x.id === p.id) ? list.map(x => (x.id === p.id ? p : x)) : [...list, p]));
+    setActiveId(p.id);
+    if (station.hasProfiles()) {
+      station.saveProfile(encodeProfile(p))
+        .then(list => applyList(list, [p.id]))
+        .catch(e => console.warn('Profile not saved on the Pi yet:', e));
+    }
+    const from = draft.from;
+    setDraft(null);
+    go(from === 'Profiles' ? 'Profiles' : station.connected ? 'Home' : 'Connect');
+  }
+
+  function deleteDraft() {
+    if (!draft?.id || !confirm(`"${draft.name}" profili silinsin mi?`)) return;
+    const id = draft.id;
+    setProfiles(list => list.filter(p => p.id !== id));
+    deletedRef.current = [...deletedRef.current, id];
+    setDeleted(deletedRef.current);
+    if (activeId === id) setActiveId('guest');
+    if (station.hasProfiles()) {
+      station.deleteProfile(id)
+        .then(list => { forgetDeleted(id); applyList(list); })
+        .catch(e => console.warn('Profile not deleted on the Pi yet:', e));
+    }
+    setDraft(null);
+    go('Profiles');
+  }
+
+  function draftBack() {
+    const from = draft?.from || 'Main';
+    setDraft(null);
+    go(from);
+  }
+
+  /* ---------- Render ---------- */
+  let view;
+  switch (screen) {
+    case 'Main':
+      view = <Welcome
+        onCreate={() => startDraft(null, 'Main')}
+        onGuest={() => { setActiveId('guest'); go(station.connected ? 'Home' : 'Connect'); }} />;
+      break;
+    case 'Allergens':
+      view = <Allergens draft={draft} setDraft={setDraft} onBack={draftBack} onDelete={deleteDraft} />;
+      break;
+    case 'Spice':
+      view = <Spice draft={draft} setDraft={setDraft} onSave={saveDraft} />;
+      break;
+    case 'Connect':
+      view = <Connect conn={conn} onConnect={connect} onDisconnect={disconnect} />;
+      break;
+    case 'Home':
+      view = <Home profile={profile} item={item} />;
+      break;
+    case 'Camera':
+      view = <Camera onPhoto={handlePhoto} item={item} />;
+      break;
+    case 'Scanning':
+      view = <Scanning scan={scan} photoUrl={photoUrl} onCancel={cancelScan} />;
+      break;
+    case 'Result':
+      view = <Allergic result={result} profile={profile} photoUrl={photoUrl} />;
+      break;
+    case 'NoMatch':
+      view = <NoMatch result={result} profile={profile} photoUrl={photoUrl} />;
+      break;
+    case 'Unverified':
+      view = <Unverified result={result} photoUrl={photoUrl} />;
+      break;
+    case 'Profiles':
+      view = <Profiles profiles={profiles} activeId={activeId} onSelect={setActiveId}
+        onEdit={p => startDraft(p, 'Profiles')} onAdd={() => startDraft(null, 'Profiles')} />;
+      break;
+    default:
+      view = null;
+  }
+
+  return (
+    <>
+      <div className="app" key={screen}>{view}</div>
+      {station.isMock && <DemoPanel station={station} item={item} />}
+    </>
+  );
+}

@@ -1,0 +1,12 @@
+node_modules
+dist
+
+# Open Food Facts exports (large, re-downloadable)
+pi/data/*.csv
+pi/data/*.tsv
+
+# Python / local databases
+__pycache__/
+*.db
+*.db-wal
+*.db-shm
