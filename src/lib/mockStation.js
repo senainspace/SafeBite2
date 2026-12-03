@@ -25,6 +25,7 @@ export const MOCK_RESULTS = {
 export class MockStation {
   constructor() {
     this.isMock = true;
+    this.waitReconnect = async () => this.connected;
     this.connected = false;
     this.item = false;
     this.next = 'allergic';

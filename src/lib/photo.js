@@ -1,5 +1,6 @@
-// Shrink a camera photo to ~900 px on the long side, JPEG quality 0.6.
-export function shrinkPhoto(file, maxSide = 900, quality = 0.6) {
+// Shrink a camera photo to ~800 px on the long side, JPEG quality 0.55.
+// Smaller photo = shorter Bluetooth transfer (fewer chances for the link to drop).
+export function shrinkPhoto(file, maxSide = 800, quality = 0.55) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();

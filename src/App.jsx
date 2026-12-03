@@ -14,6 +14,7 @@ import { Allergic, NoMatch, Unverified } from './screens/Results.jsx';
 import DemoPanel from './components/DemoPanel.jsx';
 import DebugPanel from './components/DebugPanel.jsx';
 import { DEBUG, dbg } from './lib/debug.js';
+import { keepScreenOn } from './lib/wakeLock.js';
 
 const SCREENS = ['Main', 'Allergens', 'Spice', 'Connect', 'Home', 'Camera', 'Scanning',
   'Result', 'NoMatch', 'Unverified', 'Profiles'];
@@ -29,7 +30,8 @@ const TIMEOUT_MS = 20000;
 // Decide which screen may be shown (e.g. no station -> back to Station screen).
 function guard(id, s) {
   if (!SCREENS.includes(id)) return s.hasProfiles ? 'Connect' : 'Main';
-  if (NEEDS_STATION.includes(id) && !s.connected) return 'Connect';
+  // while reconnecting, a running scan stays on screen (the photo is sent again)
+  if (NEEDS_STATION.includes(id) && !s.connected && !(id === 'Scanning' && s.scan && s.reconnecting)) return 'Connect';
   if (id === 'Scanning' && !s.scan) return s.connected ? 'Home' : 'Connect';
   if (RESULT_SCREENS.includes(id) && (!s.result || s.result.screen !== id)) return s.connected ? 'Home' : 'Connect';
   if ((id === 'Allergens' || id === 'Spice') && !s.draft) return 'Profiles';
@@ -58,7 +60,7 @@ export default function App() {
   // profile is gone) the first saved profile is used instead of silently scanning as a guest.
   const profile = profiles.find(p => p.id === activeId)
     || (activeId === 'guest' ? GUEST : profiles[0] || GUEST);
-  const screen = guard(hash, { connected: conn.connected, scan, result, draft, hasProfiles: profiles.length > 0 });
+  const screen = guard(hash, { connected: conn.connected, reconnecting: Boolean(conn.reconnecting), scan, result, draft, hasProfiles: profiles.length > 0 });
 
   // Refs so station callbacks and timers always see the latest values
   const screenRef = useRef(screen);
@@ -76,6 +78,7 @@ export default function App() {
   useEffect(() => { if (screen !== hash) location.replace('#' + screen); }, [screen, hash]);
   useEffect(() => { dbg('screen', screen, hash !== screen ? `(asked ${hash || '-'})` : ''); }, [screen]);
   useEffect(() => { saveLocal(profiles, deleted, activeId); }, [profiles, deleted, activeId]);
+  useEffect(() => { keepScreenOn(conn.connected || Boolean(conn.reconnecting)); }, [conn.connected, conn.reconnecting]);
 
   /* ---------- Scan ---------- */
   function stopScan(reason) {
@@ -123,16 +126,26 @@ export default function App() {
     setScan({ pct: 0, phase: 'send' });
     go('Scanning', true);
 
-    try {
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      await station.sendPhoto(bytes, pct => {
-        if (scanJob.current === job) setScan(s => (s && s.pct !== pct ? { ...s, pct } : s));
-      }, job.ac.signal, profileRef.current.id);
-    } catch (e) {
-      dbg('send error', e, job.ac.signal.aborted ? '(cancelled)' : '');
-      if (job.ac.signal.aborted || scanJob.current !== job) return;
-      finish({ s: 'send_error' });
-      return;
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    // If the link drops while sending, wait for the automatic reconnect and send again (twice at most).
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await station.sendPhoto(bytes, pct => {
+          if (scanJob.current === job) setScan(s => (s && s.pct !== pct ? { ...s, pct } : s));
+        }, job.ac.signal, profileRef.current.id);
+        break;
+      } catch (e) {
+        dbg('send error', e, job.ac.signal.aborted ? '(cancelled)' : '');
+        if (job.ac.signal.aborted || scanJob.current !== job) return;
+        if (attempt < 2 && !station.connected) {
+          setScan({ pct: 0, phase: 'reconnect' });
+          const back = await station.waitReconnect();
+          if (job.ac.signal.aborted || scanJob.current !== job) return;
+          if (back) { dbg('sending photo again, attempt', attempt + 2); setScan({ pct: 0, phase: 'send' }); continue; }
+        }
+        finish({ s: 'send_error' });
+        return;
+      }
     }
     if (scanJob.current !== job) { dbg('photo sent but scan was cancelled'); return; }
     dbg('photo sent, waiting for result');
@@ -173,9 +186,11 @@ export default function App() {
     },
     onReconnecting() {
       dbg('connection lost, reconnecting');
-      stopScan('connection lost');
+      // a photo being sent is kept and sent again after reconnecting (handlePhoto);
+      // a scan waiting for the result is lost: the Pi's answer cannot arrive
+      if (scanJob.current && scan?.phase === 'wait') finish({ s: 'send_error' });
       setItem(false);
-      setConn({ connected: false, connecting: true, error: 'Bağlantı koptu, yeniden bağlanılıyor...' });
+      setConn({ connected: false, connecting: true, reconnecting: true, error: 'Bağlantı koptu, yeniden bağlanılıyor...' });
     },
     onReconnect() {
       setConn({ connected: true, connecting: false, error: '' });

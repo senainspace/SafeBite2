@@ -33,12 +33,14 @@ export function Camera({ onPhoto, item }) {
 
 /* Sending photo: progress, cancel */
 export function Scanning({ scan, photoUrl, onCancel }) {
-  const sending = scan.phase === 'send';
+  const sending = scan.phase === 'send' || scan.phase === 'reconnect';
+  const reconnecting = scan.phase === 'reconnect';
   return (
     <section className="screen" style={{ '--over': '48px' }}>
       <Hero h={250} title="Kontrol ediliyor" onBack={onCancel}>
         <div className="hero-sub big">
-          {sending ? `%${scan.pct} · Bluetooth ile gönderiliyor` : 'İstasyon kontrol ediyor'}
+          {reconnecting ? 'Bağlantı koptu, yeniden bağlanılıyor...'
+            : sending ? `%${scan.pct} · Bluetooth ile gönderiliyor` : 'İstasyon kontrol ediyor'}
         </div>
         <div className="hero-img"><Photo url={photoUrl} size={160} /></div>
       </Hero>
@@ -46,7 +48,8 @@ export function Scanning({ scan, photoUrl, onCancel }) {
         <div className="bar"><div style={{ width: scan.pct + '%' }} /></div>
         <Row color="#1F7A5C" icon="i-ok" title="Fotoğraf çekildi" sub="Tamamlandı" />
         <Row color={sending ? '#E89B45' : '#1F7A5C'} icon="i-bt" title="İstasyona gönderiliyor"
-          sub={sending ? `Devam ediyor · %${scan.pct}` : 'Tamamlandı'} />
+          sub={reconnecting ? 'Yeniden bağlanınca tekrar gönderilecek'
+            : sending ? `Devam ediyor · %${scan.pct}` : 'Tamamlandı'} />
         <Row color={sending ? undefined : '#E89B45'} icon="i-barcode" title="Alerjenler kontrol ediliyor"
           sub={sending ? 'Bekliyor' : 'Devam ediyor'} />
         <div className="grow" />

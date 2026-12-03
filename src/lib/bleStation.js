@@ -101,6 +101,18 @@ export class BleStation {
     this._startKeepAlive();
   }
 
+  // Resolves true when connected again (automatic reconnect), false if it gave up.
+  waitReconnect() {
+    if (this.connected) return Promise.resolve(true);
+    if (!this.retrying) return Promise.resolve(false);
+    return new Promise(resolve => {
+      const t = setInterval(() => {
+        if (this.connected) { clearInterval(t); resolve(true); }
+        else if (!this.retrying) { clearInterval(t); resolve(false); }
+      }, 200);
+    });
+  }
+
   _startKeepAlive() {
     clearInterval(this.keepTimer);
     this.keepTimer = setInterval(async () => {
@@ -137,6 +149,7 @@ export class BleStation {
         if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
         if (!this.connected) throw new Error('Disconnected');
         await write(ch, bytes.slice(i, i + CHUNK));
+        if ((i / CHUNK) % 100 === 99) dbg('chunk', i / CHUNK + 1, 'at', ((Date.now() - t0) / 1000).toFixed(1), 's');
         onProgress(Math.round((Math.min(bytes.length, i + CHUNK) / bytes.length) * 100));
       }
     } finally {
